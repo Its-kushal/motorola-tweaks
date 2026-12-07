@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Motorola Tweaks</string>
+    <string name="tile_network_mode_label">5G / 4G</string>
+</resources>
