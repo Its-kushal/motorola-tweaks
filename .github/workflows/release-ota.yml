@@ -92,7 +92,7 @@ jobs:
       - name: Build signed release APK
         run: |
           chmod +x gradlew
-          ./gradlew assembleRelease --no-daemon
+          ./gradlew assembleRelease --no-daemon --refresh-dependencies
 
       - name: Prepare signed APK asset
         id: apk
