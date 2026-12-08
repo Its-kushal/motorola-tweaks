@@ -34,9 +34,11 @@ captures/
 # Keystore files
 *.jks
 *.keystore
+keystore.properties
 
 # OS / Misc
 .DS_Store
 Thumbs.db
+instructions.txt
 
 to_commits.txt
