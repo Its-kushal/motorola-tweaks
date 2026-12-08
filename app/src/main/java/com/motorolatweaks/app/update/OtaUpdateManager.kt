@@ -49,15 +49,16 @@ object OtaUpdateManager {
         val apiUrl = "https://api.github.com/repos/$slug/releases/latest"
         var connection: HttpURLConnection? = null
         try {
-            connection = (URL(apiUrl).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 10_000
-                readTimeout = 10_000
+            connection = openGetConnection(apiUrl).apply {
                 setRequestProperty("Accept", "application/vnd.github+json")
-                setRequestProperty("User-Agent", "MotorolaTweaks/${BuildConfig.VERSION_NAME}")
             }
 
             val code = connection.responseCode
+            if (code == 403 || code == 429) {
+                connection.disconnect()
+                connection = null
+                return@withContext checkViaWebFallback(slug)
+            }
             if (code == 404) {
                 return@withContext UpdateCheckResult.Error(
                     "No releases found for $slug (404)."
@@ -128,12 +129,7 @@ object OtaUpdateManager {
             val outFile = File(updatesDir, "motorola-tweaks-update.apk")
             if (outFile.exists()) outFile.delete()
 
-            connection = (URL(downloadUrl).openConnection() as HttpURLConnection).apply {
-                instanceFollowRedirects = true
-                connectTimeout = 15_000
-                readTimeout = 30_000
-                setRequestProperty("User-Agent", "MotorolaTweaks/${BuildConfig.VERSION_NAME}")
-            }
+            connection = openFollowingRedirects(downloadUrl)
 
             val code = connection.responseCode
             if (code !in 200..299) {
@@ -191,6 +187,108 @@ object OtaUpdateManager {
         }
         context.startActivity(installIntent)
         return true
+    }
+
+    private fun openGetConnection(
+        url: String,
+        connectTimeoutMs: Int = 10_000,
+        readTimeoutMs: Int = 10_000,
+        followRedirects: Boolean = true
+    ): HttpURLConnection {
+        return (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            instanceFollowRedirects = followRedirects
+            connectTimeout = connectTimeoutMs
+            readTimeout = readTimeoutMs
+            setRequestProperty("User-Agent", "MotorolaTweaks/${BuildConfig.VERSION_NAME}")
+        }
+    }
+
+    private fun openFollowingRedirects(url: String, maxRedirects: Int = 5): HttpURLConnection {
+        var currentUrl = url
+        repeat(maxRedirects) {
+            val conn = openGetConnection(
+                url = currentUrl,
+                connectTimeoutMs = 15_000,
+                readTimeoutMs = 30_000,
+                followRedirects = false
+            )
+            val code = conn.responseCode
+            if (code in 300..399) {
+                val location = conn.getHeaderField("Location").orEmpty()
+                conn.disconnect()
+                if (location.isBlank()) return conn
+                currentUrl = URL(URL(currentUrl), location).toString()
+            } else {
+                return conn
+            }
+        }
+        return openGetConnection(currentUrl, 15_000, 30_000, true)
+    }
+
+    /**
+     * Fallback when api.github.com returns HTTP 403/429 (common on shared mobile CGNAT IPs).
+     * Resolves the latest release tag via github.com/<owner>/<repo>/releases/latest redirect
+     * and extracts the .apk asset URL from the expanded_assets HTML fragment.
+     */
+    private fun checkViaWebFallback(slug: String): UpdateCheckResult {
+        var latestConn: HttpURLConnection? = null
+        var assetsConn: HttpURLConnection? = null
+        return try {
+            latestConn = openGetConnection(
+                url = "https://github.com/$slug/releases/latest",
+                followRedirects = false
+            )
+            val code = latestConn.responseCode
+            val location = latestConn.getHeaderField("Location").orEmpty()
+            val resolvedTag = Regex("""/releases/tag/([^/?#]+)""")
+                .find(location)
+                ?.groupValues
+                ?.getOrNull(1)
+                ?.trim()
+
+            if (code == 404 || (resolvedTag.isNullOrBlank() && location.endsWith("/releases"))) {
+                return UpdateCheckResult.Error("No releases found for $slug.")
+            }
+            if (resolvedTag.isNullOrBlank()) {
+                return UpdateCheckResult.Error("Could not resolve latest release tag (HTTP $code).")
+            }
+
+            val remoteVersion = resolvedTag.removePrefix("v").removePrefix("V")
+            if (!isRemoteNewer(remoteVersion, BuildConfig.VERSION_NAME)) {
+                return UpdateCheckResult.UpToDate(BuildConfig.VERSION_NAME)
+            }
+
+            assetsConn = openGetConnection("https://github.com/$slug/releases/expanded_assets/$resolvedTag")
+            val assetsCode = assetsConn.responseCode
+            if (assetsCode !in 200..299) {
+                return UpdateCheckResult.Error("GitHub releases page returned HTTP $assetsCode.")
+            }
+            val html = assetsConn.inputStream.bufferedReader().use { it.readText() }
+            val apkPath = Regex("""href="(/[^"]+/releases/download/[^"]+\.apk)"""", RegexOption.IGNORE_CASE)
+                .find(html)
+                ?.groupValues
+                ?.getOrNull(1)
+
+            if (apkPath.isNullOrBlank()) {
+                return UpdateCheckResult.Error("Release $resolvedTag has no .apk asset attached.")
+            }
+
+            UpdateCheckResult.Available(
+                ReleaseInfo(
+                    versionName = remoteVersion,
+                    releaseNotes = "",
+                    apkDownloadUrl = "https://github.com$apkPath",
+                    apkSizeBytes = 0L,
+                    isNewer = true
+                )
+            )
+        } catch (t: Throwable) {
+            UpdateCheckResult.Error(t.message ?: "Failed to check for updates")
+        } finally {
+            latestConn?.disconnect()
+            assetsConn?.disconnect()
+        }
     }
 
     internal fun isRemoteNewer(remote: String, local: String): Boolean {
