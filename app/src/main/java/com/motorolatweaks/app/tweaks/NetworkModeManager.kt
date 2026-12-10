@@ -28,6 +28,8 @@ data class NetworkStatus(
     val bitmask: Long?,
     val rawOutput: String,
     val slotIndex: Int,
+    val subId: Int = SubscriptionManager.INVALID_SUBSCRIPTION_ID,
+    val simLabel: String? = null,
     val error: String? = null
 )
 
@@ -40,6 +42,7 @@ object NetworkModeManager {
     private const val QS_TILE_SPEC = "custom(com.motorolatweaks.app/.tiles.NetworkModeTileService)"
 
     // Standard radio bitmasks up to NR (bit 19)
+    @Suppress("DEPRECATION")
     private const val ALL_KNOWN_RADIO_MASK: Long =
         TelephonyManager.NETWORK_TYPE_BITMASK_GPRS or
             TelephonyManager.NETWORK_TYPE_BITMASK_EDGE or
@@ -99,7 +102,7 @@ object NetworkModeManager {
             return pref.value
         }
         return try {
-            val defaultDataSubId = SubscriptionManager.getDefaultDataSubscriptionId()
+            val defaultDataSubId = MobileDataManager.resolveDefaultDataSubId(context)
             if (defaultDataSubId != SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
                 val slot = SubscriptionManager.getSlotIndex(defaultDataSubId)
                 if (slot in 0..1) slot else 0
@@ -111,8 +114,58 @@ object NetworkModeManager {
         }
     }
 
+    fun getEffectiveSubId(context: Context, slotIndex: Int = getEffectiveSlotIndex(context)): Int {
+        val pref = getSimSlotPreference(context)
+        if (pref == SimSlotPreference.AUTO) {
+            val defaultSubId = MobileDataManager.resolveDefaultDataSubId(context)
+            if (defaultSubId != SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
+                return defaultSubId
+            }
+        }
+        val subMgr = context.getSystemService(SubscriptionManager::class.java)
+        val fromSlot = runCatching { subMgr?.getSubscriptionIds(slotIndex)?.firstOrNull() }.getOrNull()
+        if (fromSlot != null && fromSlot != SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
+            return fromSlot
+        }
+        return MobileDataManager.resolveDefaultDataSubId(context)
+    }
+
+    fun resolveSimLabel(context: Context, subId: Int): String? {
+        val telephony = context.getSystemService(TelephonyManager::class.java) ?: return null
+        val subTelephony = if (subId != SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
+            runCatching { telephony.createForSubscriptionId(subId) }.getOrNull() ?: telephony
+        } else {
+            telephony
+        }
+        return runCatching {
+            subTelephony.simOperatorName?.takeIf { it.isNotBlank() }
+                ?: subTelephony.networkOperatorName?.takeIf { it.isNotBlank() }
+        }.getOrNull()
+    }
+
     suspend fun getNetworkStatus(context: Context): NetworkStatus {
         val slotIndex = getEffectiveSlotIndex(context)
+        val subId = getEffectiveSubId(context, slotIndex)
+        val simLabel = resolveSimLabel(context, subId)
+
+        // Fast Binder path via Shizuku UserService
+        if (subId != SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
+            val binderMask = ShizukuManager.getAllowedNetworkTypesBitmask(context, subId)
+            if (binderMask.isSuccess) {
+                val bitmask = binderMask.getOrThrow()
+                val mode = modeFromBitmask(bitmask)
+                return NetworkStatus(
+                    mode = mode,
+                    bitmask = bitmask,
+                    rawOutput = bitmask.toString(),
+                    slotIndex = slotIndex,
+                    subId = subId,
+                    simLabel = simLabel
+                )
+            }
+        }
+
+        // Shell fallback
         val result = ShizukuManager.executeCommand(
             context,
             "cmd", "phone", "get-allowed-network-types-for-users", "-s", slotIndex.toString()
@@ -123,29 +176,31 @@ object NetworkModeManager {
                 bitmask = null,
                 rawOutput = result.output,
                 slotIndex = slotIndex,
+                subId = subId,
+                simLabel = simLabel,
                 error = result.output.ifBlank { "Command failed (exit ${result.exitCode})" }
             )
         }
 
         val bitmask = parseBitmask(result.output)
-        val mode = when {
-            bitmask == null -> NetworkMode.UNKNOWN
-            (bitmask and TelephonyManager.NETWORK_TYPE_BITMASK_NR) != 0L -> NetworkMode.FIVE_G
-            else -> NetworkMode.LTE_4G
-        }
+        val mode = if (bitmask == null) NetworkMode.UNKNOWN else modeFromBitmask(bitmask)
 
         return NetworkStatus(
             mode = mode,
             bitmask = bitmask,
             rawOutput = result.output,
             slotIndex = slotIndex,
+            subId = subId,
+            simLabel = simLabel,
             error = if (bitmask == null) "Could not parse bitmask: ${result.output}" else null
         )
     }
 
+    @Suppress("DEPRECATION")
     suspend fun setNetworkMode(context: Context, targetMode: NetworkMode): NetworkStatus {
         val current = getNetworkStatus(context)
         val slotIndex = current.slotIndex
+        val subId = current.subId
         if (current.error != null && !ShizukuManager.hasPermission()) {
             return current
         }
@@ -175,6 +230,15 @@ object NetworkModeManager {
             NetworkMode.UNKNOWN -> return current
         }
 
+        // Fast Binder path first
+        if (subId != SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
+            val binderSet = ShizukuManager.setAllowedNetworkTypesBitmask(context, subId, newMask)
+            if (binderSet.isSuccess) {
+                return getNetworkStatus(context)
+            }
+        }
+
+        // Shell fallback
         val binaryMask = java.lang.Long.toBinaryString(newMask).padStart(20, '0')
         val setResult = ShizukuManager.executeCommand(
             context,
@@ -186,6 +250,8 @@ object NetworkModeManager {
                 bitmask = current.bitmask,
                 rawOutput = setResult.output,
                 slotIndex = slotIndex,
+                subId = subId,
+                simLabel = current.simLabel,
                 error = setResult.output.ifBlank { "Failed to set network mode (exit ${setResult.exitCode})" }
             )
         }
@@ -206,11 +272,20 @@ object NetworkModeManager {
         return setNetworkMode(context, target)
     }
 
+    private fun modeFromBitmask(bitmask: Long): NetworkMode {
+        return if ((bitmask and TelephonyManager.NETWORK_TYPE_BITMASK_NR) != 0L) {
+            NetworkMode.FIVE_G
+        } else {
+            NetworkMode.LTE_4G
+        }
+    }
+
     private fun normalizeMask(rawMask: Long): Long {
         val masked = rawMask and ALL_KNOWN_RADIO_MASK
         return if (masked != 0L) masked else rawMask and 0xFFFFFL
     }
 
+    @Suppress("DEPRECATION")
     private val NAME_TO_BITMASK: Map<String, Long> = mapOf(
         "GPRS" to TelephonyManager.NETWORK_TYPE_BITMASK_GPRS,
         "EDGE" to TelephonyManager.NETWORK_TYPE_BITMASK_EDGE,
