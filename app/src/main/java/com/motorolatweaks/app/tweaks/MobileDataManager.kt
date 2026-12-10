@@ -12,6 +12,7 @@ data class MobileDataStatus(
     val isEnabled: Boolean,
     val simLabel: String?,
     val slotIndex: Int,
+    val subId: Int,
     val isAirplaneMode: Boolean,
     val error: String? = null
 )
@@ -104,11 +105,31 @@ object MobileDataManager {
         return true
     }
 
+    fun resolveDefaultDataSubId(context: Context): Int {
+        val defaultSubId = runCatching { SubscriptionManager.getDefaultDataSubscriptionId() }
+            .getOrDefault(SubscriptionManager.INVALID_SUBSCRIPTION_ID)
+        if (defaultSubId != SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
+            return defaultSubId
+        }
+        val activeSubId = runCatching { SubscriptionManager.getActiveDataSubscriptionId() }
+            .getOrDefault(SubscriptionManager.INVALID_SUBSCRIPTION_ID)
+        if (activeSubId != SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
+            return activeSubId
+        }
+        val subMgr = context.getSystemService(SubscriptionManager::class.java)
+        for (slot in 0..1) {
+            val subId = runCatching { subMgr?.getSubscriptionIds(slot)?.firstOrNull() }.getOrNull()
+            if (subId != null && subId != SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
+                return subId
+            }
+        }
+        return SubscriptionManager.INVALID_SUBSCRIPTION_ID
+    }
+
     fun getMobileDataStatus(context: Context): MobileDataStatus {
         val cr = context.contentResolver
         val isAirplane = Settings.Global.getInt(cr, Settings.Global.AIRPLANE_MODE_ON, 0) == 1
-        val subId = runCatching { SubscriptionManager.getDefaultDataSubscriptionId() }
-            .getOrDefault(SubscriptionManager.INVALID_SUBSCRIPTION_ID)
+        val subId = resolveDefaultDataSubId(context)
         val slotIndex = if (subId != SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
             runCatching { SubscriptionManager.getSlotIndex(subId) }
                 .getOrDefault(0)
@@ -124,15 +145,17 @@ object MobileDataManager {
             telephony
         }
 
-        val simLabel = runCatching { subTelephony?.simOperatorName }
-            .getOrNull()
-            ?.takeIf { it.isNotBlank() }
+        val simLabel = runCatching {
+            subTelephony?.simOperatorName?.takeIf { it.isNotBlank() }
+                ?: subTelephony?.networkOperatorName?.takeIf { it.isNotBlank() }
+        }.getOrNull()
 
         val enabled = readDataEnabled(context, subId, subTelephony)
         return MobileDataStatus(
             isEnabled = enabled,
             simLabel = simLabel,
             slotIndex = slotIndex,
+            subId = subId,
             isAirplaneMode = isAirplane
         )
     }
@@ -142,6 +165,12 @@ object MobileDataManager {
         subId: Int,
         subTelephony: TelephonyManager?
     ): Boolean {
+        val userReasonEnabled = runCatching {
+            subTelephony?.isDataEnabledForReason(TelephonyManager.DATA_ENABLED_REASON_USER)
+        }.getOrNull()
+        if (userReasonEnabled != null) {
+            return userReasonEnabled
+        }
         val fromTelephony = runCatching { subTelephony?.isDataEnabled }.getOrNull()
         if (fromTelephony != null) {
             return fromTelephony
@@ -155,25 +184,36 @@ object MobileDataManager {
     }
 
     suspend fun setMobileDataEnabled(context: Context, enable: Boolean): MobileDataStatus {
-        val arg = if (enable) "enable" else "disable"
-        val result = ShizukuManager.executeCommand(context, "cmd", "phone", "data", arg)
-        if (!result.success) {
-            val current = getMobileDataStatus(context)
+        val current = getMobileDataStatus(context)
+        val subId = current.subId
+        val result = if (subId != SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
+            ShizukuManager.setUserDataEnabled(context, subId, enable)
+        } else {
+            val cmdRes = ShizukuManager.executeCommand(
+                context,
+                "cmd", "phone", "data", if (enable) "enable" else "disable"
+            )
+            if (cmdRes.success) Result.success(Unit)
+            else Result.failure(IllegalStateException(cmdRes.output.ifBlank { "Command failed (exit ${cmdRes.exitCode})" }))
+        }
+
+        if (result.isFailure) {
             return current.copy(
-                error = result.output.ifBlank { "Command failed (exit ${result.exitCode})" }
+                error = result.exceptionOrNull()?.message ?: "Failed to toggle mobile data"
             )
         }
 
-        // Wait briefly for TelephonyManager/Settings.Global to reflect the new state
-        repeat(6) {
+        // Wait briefly for TelephonyManager / Internet panel state to reflect the change
+        repeat(10) {
             val updated = getMobileDataStatus(context)
             if (updated.isEnabled == enable) {
                 return updated
             }
-            delay(80L)
+            delay(60L)
         }
 
-        return getMobileDataStatus(context).copy(isEnabled = enable)
+        // Return actual OS state without fabricating a false toggle
+        return getMobileDataStatus(context)
     }
 
     suspend fun toggleMobileData(context: Context): MobileDataStatus {

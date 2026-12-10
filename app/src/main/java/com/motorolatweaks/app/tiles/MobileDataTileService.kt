@@ -10,6 +10,8 @@ import android.provider.Settings
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import android.telephony.SubscriptionManager
+import android.telephony.TelephonyCallback
+import android.telephony.TelephonyManager
 import com.motorolatweaks.app.R
 import com.motorolatweaks.app.shizuku.ShizukuManager
 import com.motorolatweaks.app.tweaks.MobileDataManager
@@ -31,18 +33,40 @@ class MobileDataTileService : TileService() {
     }
     private var observerRegistered = false
 
+    private var registeredTelephony: TelephonyManager? = null
+    private var registeredCallback: DataStateCallback? = null
+
+    private inner class DataStateCallback :
+        TelephonyCallback(),
+        TelephonyCallback.UserMobileDataStateListener,
+        TelephonyCallback.ActiveDataSubscriptionIdListener {
+
+        override fun onUserMobileDataStateChanged(enabled: Boolean) {
+            refreshTileState()
+        }
+
+        override fun onActiveDataSubscriptionIdChanged(subId: Int) {
+            reregisterTelephonyCallback()
+            refreshTileState()
+        }
+    }
+
     override fun onTileAdded() {
         super.onTileAdded()
+        ShizukuManager.prewarm(applicationContext)
         refreshTileState()
     }
 
     override fun onStartListening() {
         super.onStartListening()
+        ShizukuManager.prewarm(applicationContext)
         registerDataObserver()
+        reregisterTelephonyCallback()
         refreshTileState()
     }
 
     override fun onStopListening() {
+        unregisterTelephonyCallback()
         unregisterDataObserver()
         super.onStopListening()
     }
@@ -71,6 +95,7 @@ class MobileDataTileService : TileService() {
     }
 
     override fun onDestroy() {
+        unregisterTelephonyCallback()
         unregisterDataObserver()
         serviceScope.cancel()
         super.onDestroy()
@@ -127,19 +152,45 @@ class MobileDataTileService : TileService() {
 
             else -> {
                 tile.state = Tile.STATE_INACTIVE
-                tile.subtitle = "Off"
+                tile.subtitle = status.simLabel?.let { "$it • Off" } ?: "Off"
                 tile.icon = Icon.createWithResource(this, R.drawable.ic_mobile_data_off)
             }
         }
         tile.updateTile()
     }
 
+    private fun reregisterTelephonyCallback() {
+        unregisterTelephonyCallback()
+        val subId = MobileDataManager.resolveDefaultDataSubId(applicationContext)
+        val baseTelephony = getSystemService(TelephonyManager::class.java) ?: return
+        val targetTelephony = if (subId != SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
+            runCatching { baseTelephony.createForSubscriptionId(subId) }.getOrNull() ?: baseTelephony
+        } else {
+            baseTelephony
+        }
+        val callback = DataStateCallback()
+        runCatching {
+            targetTelephony.registerTelephonyCallback(mainExecutor, callback)
+            registeredTelephony = targetTelephony
+            registeredCallback = callback
+        }
+    }
+
+    private fun unregisterTelephonyCallback() {
+        val tm = registeredTelephony
+        val cb = registeredCallback
+        if (tm != null && cb != null) {
+            runCatching { tm.unregisterTelephonyCallback(cb) }
+        }
+        registeredTelephony = null
+        registeredCallback = null
+    }
+
     private fun registerDataObserver() {
         if (observerRegistered) return
         val cr = contentResolver
         cr.registerContentObserver(Settings.Global.getUriFor("mobile_data"), false, dataObserver)
-        val subId = runCatching { SubscriptionManager.getDefaultDataSubscriptionId() }
-            .getOrDefault(SubscriptionManager.INVALID_SUBSCRIPTION_ID)
+        val subId = MobileDataManager.resolveDefaultDataSubId(applicationContext)
         if (subId != SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
             cr.registerContentObserver(
                 Settings.Global.getUriFor("mobile_data$subId"),
