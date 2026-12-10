@@ -26,7 +26,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AddToHomeScreen
+import androidx.compose.material.icons.automirrored.rounded.AddToHomeScreen
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -66,9 +66,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.motorolatweaks.app.shizuku.ShizukuManager
 import com.motorolatweaks.app.tiles.MobileDataTileService
 import com.motorolatweaks.app.tiles.NetworkModeTileService
@@ -123,6 +125,7 @@ fun TweaksHomeScreen() {
         shizukuAuthorized = ShizukuManager.hasPermission()
         mobileDataStatus = MobileDataManager.getMobileDataStatus(context)
         if (shizukuRunning && shizukuAuthorized) {
+            ShizukuManager.prewarm(context)
             scope.launch {
                 isBusy = true
                 networkStatus = NetworkModeManager.getNetworkStatus(context)
@@ -134,6 +137,19 @@ fun TweaksHomeScreen() {
         } else {
             networkStatus = null
             systemCellTilePresent = null
+        }
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                refreshAll()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
 
@@ -414,9 +430,9 @@ private fun ShizukuStatusCard(
             Text(
                 text = when {
                     running && authorized ->
-                        "Privileged telephony access is active. Your 5G / 4G Quick Settings tile is ready."
+                        "Privileged telephony access is active. Your Mobile Data and 5G / 4G tiles are ready."
                     running ->
-                        "Shizuku is running. Grant permission so Motorola Tweaks can read and switch network modes."
+                        "Shizuku is running. Grant permission so Motorola Tweaks can toggle mobile data and network modes."
                     else ->
                         "Start Shizuku via Wireless Debugging, then tap Refresh or open Shizuku."
                 },
@@ -479,7 +495,10 @@ private fun NetworkModeCard(
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = status?.mode?.description ?: "Waiting for Shizuku connection",
+                        text = status?.let {
+                            val sim = it.simLabel ?: "SIM ${it.slotIndex + 1}"
+                            "${it.mode.description} • $sim"
+                        } ?: "Waiting for Shizuku connection",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -518,13 +537,6 @@ private fun NetworkModeCard(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.error
                         )
-                    } else if (status?.bitmask != null) {
-                        Text(
-                            text = "SIM ${status.slotIndex + 1} bitmask: ${java.lang.Long.toBinaryString(status.bitmask)}",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontFamily = FontFamily.Monospace,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
                     }
 
                     HorizontalDivider()
@@ -562,7 +574,7 @@ private fun NetworkModeCard(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.AddToHomeScreen,
+                            imageVector = Icons.AutoMirrored.Rounded.AddToHomeScreen,
                             contentDescription = null,
                             modifier = Modifier.size(18.dp)
                         )
@@ -693,7 +705,7 @@ private fun MobileDataCard(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.AddToHomeScreen,
+                            imageVector = Icons.AutoMirrored.Rounded.AddToHomeScreen,
                             contentDescription = null,
                             modifier = Modifier.size(18.dp)
                         )
@@ -741,10 +753,19 @@ private fun OtaUpdatesCard(
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold
                     )
+                    val availableRelease = (updateResult as? UpdateCheckResult.Available)?.release
                     Text(
-                        text = "Current version: v${BuildConfig.VERSION_NAME}",
+                        text = if (availableRelease != null) {
+                            "Update available: v${availableRelease.versionName} (current: v${BuildConfig.VERSION_NAME})"
+                        } else {
+                            "Current version: v${BuildConfig.VERSION_NAME}"
+                        },
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = if (availableRelease != null) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
                     )
                 }
                 IconButton(onClick = { expanded = !expanded }) {
