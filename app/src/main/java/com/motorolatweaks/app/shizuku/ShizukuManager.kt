@@ -7,7 +7,10 @@ import android.content.pm.PackageManager
 import android.os.IBinder
 import com.motorolatweaks.app.BuildConfig
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -25,6 +28,7 @@ object ShizukuManager {
 
     private const val REQUEST_CODE_PERMISSION = 1001
     private val serviceMutex = Mutex()
+    private val prewarmScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     @Volatile
     private var cachedService: ITweaksUserService? = null
@@ -47,31 +51,91 @@ object ShizukuManager {
         }
     }
 
+    fun prewarm(context: Context) {
+        if (!hasPermission()) return
+        val current = cachedService
+        if (current != null && runCatching { current.asBinder().pingBinder() }.getOrDefault(false)) {
+            return
+        }
+        val appContext = context.applicationContext
+        prewarmScope.launch {
+            getOrBindService(appContext)
+        }
+    }
+
     suspend fun executeCommand(context: Context, vararg command: String): CommandResult {
-        if (!isShizukuRunning()) {
-            return CommandResult(-1, "Shizuku is not running")
+        return withService(context) { service ->
+            parseResponse(service.runCommand(command))
+        } ?: CommandResult(-1, unavailableMessage())
+    }
+
+    suspend fun setUserDataEnabled(context: Context, subId: Int, enabled: Boolean): Result<Unit> {
+        val raw = withService(context) { service ->
+            service.setUserDataEnabled(subId, enabled)
+        } ?: return Result.failure(IllegalStateException(unavailableMessage()))
+
+        return if (raw == "OK") {
+            Result.success(Unit)
+        } else {
+            Result.failure(IllegalStateException(raw.removePrefix("ERR:").ifBlank { raw }))
         }
-        if (!hasPermission()) {
-            return CommandResult(-1, "Shizuku permission not granted")
+    }
+
+    suspend fun getAllowedNetworkTypesBitmask(context: Context, subId: Int): Result<Long> {
+        val raw = withService(context) { service ->
+            service.getAllowedNetworkTypesBitmask(subId)
+        } ?: return Result.failure(IllegalStateException(unavailableMessage()))
+
+        return if (raw.startsWith("OK:")) {
+            val mask = raw.removePrefix("OK:").toLongOrNull()
+            if (mask != null) {
+                Result.success(mask)
+            } else {
+                Result.failure(IllegalStateException("Invalid bitmask: $raw"))
+            }
+        } else {
+            Result.failure(IllegalStateException(raw.removePrefix("ERR:").ifBlank { raw }))
         }
+    }
+
+    suspend fun setAllowedNetworkTypesBitmask(context: Context, subId: Int, bitmask: Long): Result<Unit> {
+        val raw = withService(context) { service ->
+            service.setAllowedNetworkTypesBitmask(subId, bitmask)
+        } ?: return Result.failure(IllegalStateException(unavailableMessage()))
+
+        return if (raw == "OK") {
+            Result.success(Unit)
+        } else {
+            Result.failure(IllegalStateException(raw.removePrefix("ERR:").ifBlank { raw }))
+        }
+    }
+
+    private fun unavailableMessage(): String = when {
+        !isShizukuRunning() -> "Shizuku is not running"
+        !hasPermission() -> "Shizuku permission not granted"
+        else -> "Failed to bind Shizuku UserService"
+    }
+
+    private suspend fun <T> withService(context: Context, block: (ITweaksUserService) -> T): T? {
+        if (!isShizukuRunning() || !hasPermission()) return null
 
         return withContext(Dispatchers.IO) {
-            val service = getOrBindService(context)
-                ?: return@withContext CommandResult(-1, "Failed to bind Shizuku UserService")
-
-            try {
-                val raw = service.runCommand(command)
-                parseResponse(raw)
-            } catch (t: Throwable) {
-                cachedService = null
-                CommandResult(-1, t.message ?: "IPC failure")
+            repeat(2) { attempt ->
+                val service = getOrBindService(context) ?: return@withContext null
+                try {
+                    return@withContext block(service)
+                } catch (_: Throwable) {
+                    cachedService = null
+                    if (attempt == 1) return@withContext null
+                }
             }
+            null
         }
     }
 
     private suspend fun getOrBindService(context: Context): ITweaksUserService? = serviceMutex.withLock {
         val current = cachedService
-        if (current != null && current.asBinder().pingBinder()) {
+        if (current != null && runCatching { current.asBinder().pingBinder() }.getOrDefault(false)) {
             return@withLock current
         }
         cachedService = null
@@ -80,7 +144,7 @@ object ShizukuManager {
         val args = Shizuku.UserServiceArgs(
             ComponentName(context.packageName, TweaksUserService::class.java.name)
         )
-            .daemon(false)
+            .daemon(true)
             .processNameSuffix("tweaks_service")
             .debuggable(BuildConfig.DEBUG)
             .version(BuildConfig.VERSION_CODE)
