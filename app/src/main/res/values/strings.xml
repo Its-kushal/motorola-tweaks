@@ -2,4 +2,5 @@
     <string name="app_name">Motorola Tweaks</string>
     <string name="tile_network_mode_label">5G / 4G</string>
     <string name="tile_mobile_data_label">Mobile data</string>
+    <string name="tile_auto_brightness_label">Auto-brightness</string>
 </resources>
