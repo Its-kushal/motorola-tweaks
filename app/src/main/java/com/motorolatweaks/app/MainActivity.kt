@@ -27,6 +27,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.AddToHomeScreen
+import androidx.compose.material.icons.rounded.BrightnessAuto
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -72,8 +73,11 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.motorolatweaks.app.shizuku.ShizukuManager
+import com.motorolatweaks.app.tiles.AutoBrightnessTileService
 import com.motorolatweaks.app.tiles.MobileDataTileService
 import com.motorolatweaks.app.tiles.NetworkModeTileService
+import com.motorolatweaks.app.tweaks.AutoBrightnessManager
+import com.motorolatweaks.app.tweaks.AutoBrightnessStatus
 import com.motorolatweaks.app.tweaks.MobileDataManager
 import com.motorolatweaks.app.tweaks.MobileDataStatus
 import com.motorolatweaks.app.tweaks.NetworkMode
@@ -113,6 +117,8 @@ fun TweaksHomeScreen() {
     var dataTileEnabled by remember { mutableStateOf(MobileDataManager.isTileEnabled(context)) }
     var mobileDataStatus by remember { mutableStateOf(MobileDataManager.getMobileDataStatus(context)) }
     var systemCellTilePresent by remember { mutableStateOf<Boolean?>(null) }
+    var autoBrightnessTileEnabled by remember { mutableStateOf(AutoBrightnessManager.isTileEnabled(context)) }
+    var autoBrightnessStatus by remember { mutableStateOf(AutoBrightnessManager.getStatus(context)) }
     var isBusy by remember { mutableStateOf(false) }
 
     var updateResult by remember { mutableStateOf<UpdateCheckResult?>(null) }
@@ -124,6 +130,8 @@ fun TweaksHomeScreen() {
         shizukuRunning = ShizukuManager.isShizukuRunning()
         shizukuAuthorized = ShizukuManager.hasPermission()
         mobileDataStatus = MobileDataManager.getMobileDataStatus(context)
+        autoBrightnessStatus = AutoBrightnessManager.getStatus(context)
+        AutoBrightnessTileService.requestTileUpdate(context)
         if (shizukuRunning && shizukuAuthorized) {
             ShizukuManager.prewarm(context)
             scope.launch {
@@ -323,6 +331,41 @@ fun TweaksHomeScreen() {
                         serviceClass = MobileDataTileService::class.java,
                         label = context.getString(R.string.tile_mobile_data_label),
                         iconRes = R.drawable.ic_mobile_data_on
+                    )
+                }
+            )
+
+            AutoBrightnessCard(
+                enabled = ((shizukuRunning && shizukuAuthorized) || autoBrightnessStatus.hasWriteSettings) && !isBusy,
+                tileEnabled = autoBrightnessTileEnabled,
+                onTileEnabledChange = { newEnabled ->
+                    scope.launch {
+                        isBusy = true
+                        autoBrightnessTileEnabled = AutoBrightnessManager.setTileEnabled(context, newEnabled)
+                        if (autoBrightnessTileEnabled) {
+                            AutoBrightnessTileService.requestTileUpdate(context)
+                        }
+                        isBusy = false
+                    }
+                },
+                status = autoBrightnessStatus,
+                onToggleAutoBrightness = { enable ->
+                    scope.launch {
+                        isBusy = true
+                        autoBrightnessStatus = AutoBrightnessManager.setAutoBrightnessEnabled(context, enable)
+                        AutoBrightnessTileService.requestTileUpdate(context)
+                        isBusy = false
+                    }
+                },
+                onGrantWriteSettingsClick = {
+                    AutoBrightnessManager.openWriteSettingsPermission(context)
+                },
+                onAddTileClick = {
+                    requestAddQuickSettingsTile(
+                        context = context,
+                        serviceClass = AutoBrightnessTileService::class.java,
+                        label = context.getString(R.string.tile_auto_brightness_label),
+                        iconRes = R.drawable.ic_brightness_auto
                     )
                 }
             )
@@ -711,6 +754,116 @@ private fun MobileDataCard(
                         )
                         Spacer(modifier = Modifier.size(8.dp))
                         Text("Add Mobile Data Tile to Quick Settings")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AutoBrightnessCard(
+    enabled: Boolean,
+    tileEnabled: Boolean,
+    onTileEnabledChange: (Boolean) -> Unit,
+    status: AutoBrightnessStatus,
+    onToggleAutoBrightness: (Boolean) -> Unit,
+    onGrantWriteSettingsClick: () -> Unit,
+    onAddTileClick: () -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+
+    val statusText = buildString {
+        append(if (status.isAuto) "Auto" else "Manual")
+        append(" • ${status.brightnessPercent}%")
+    }
+
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded }
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.BrightnessAuto,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Auto-Brightness Tile",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = statusText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                IconButton(onClick = { expanded = !expanded }) {
+                    Icon(
+                        imageVector = if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = if (expanded) "Hide details" else "Show details"
+                    )
+                }
+                Switch(
+                    checked = tileEnabled,
+                    onCheckedChange = onTileEnabledChange
+                )
+            }
+
+            AnimatedVisibility(visible = expanded) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                        val options = listOf(true to "Auto", false to "Manual")
+                        options.forEachIndexed { index, (targetAuto, label) ->
+                            SegmentedButton(
+                                selected = status.isAuto == targetAuto,
+                                onClick = { onToggleAutoBrightness(targetAuto) },
+                                enabled = enabled,
+                                shape = SegmentedButtonDefaults.itemShape(index = index, count = options.size)
+                            ) {
+                                Text(label, fontWeight = FontWeight.Medium)
+                            }
+                        }
+                    }
+
+                    if (status.error != null) {
+                        Text(
+                            text = "Error: ${status.error}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+
+                    if (!status.hasWriteSettings) {
+                        OutlinedButton(
+                            onClick = onGrantWriteSettingsClick,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Allow Modify System Settings (Offline Fallback)")
+                        }
+                    }
+
+                    FilledTonalButton(
+                        onClick = onAddTileClick,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.AddToHomeScreen,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.size(8.dp))
+                        Text("Add Auto-Brightness Tile to Quick Settings")
                     }
                 }
             }

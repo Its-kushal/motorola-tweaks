@@ -47,6 +47,11 @@ class TilePreferencesActivity : Activity() {
                 )
             }
 
+            AutoBrightnessTileService::class.java.name -> resolveFirstAvailable(
+                Intent(Settings.ACTION_DISPLAY_SETTINGS),
+                Intent(Settings.ACTION_SETTINGS)
+            )
+
             else -> Intent(this, MainActivity::class.java)
         }
 

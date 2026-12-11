@@ -19,8 +19,8 @@ android {
         applicationId = "com.motorolatweaks.app"
         minSdk = 31
         targetSdk = 36
-        versionCode = 4
-        versionName = "1.0.3"
+        versionCode = 5
+        versionName = "1.0.4"
 
         buildConfigField("String", "GITHUB_OWNER", "\"Its-kushal\"")
         buildConfigField("String", "GITHUB_REPO", "\"motorola-tweaks\"")
