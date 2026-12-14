@@ -85,13 +85,17 @@ object QsTileHelper {
     }
 
     fun openMainActivityFromTile(tileService: TileService) {
-        val intent = Intent(tileService, MainActivity::class.java).apply {
+        openActivityFromTile(tileService, MainActivity::class.java)
+    }
+
+    fun openActivityFromTile(tileService: TileService, activityClass: Class<*>) {
+        val intent = Intent(tileService, activityClass).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             val pendingIntent = PendingIntent.getActivity(
                 tileService,
-                0,
+                activityClass.name.hashCode(),
                 intent,
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
             )

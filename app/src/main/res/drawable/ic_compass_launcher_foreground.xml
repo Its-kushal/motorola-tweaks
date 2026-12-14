@@ -1,0 +1,32 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer compass ring -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="3.2"
+        android:pathData="M54,24 A30,30 0 1,1 53.99,24 Z" />
+    <!-- Cardinal ticks -->
+    <path
+        android:strokeColor="#80FFFFFF"
+        android:strokeWidth="2.5"
+        android:strokeLineCap="round"
+        android:pathData="M54,24 L54,29 M54,79 L54,84 M24,54 L29,54 M79,54 L84,54" />
+    <!-- North needle (red/coral accent) -->
+    <path
+        android:fillColor="#FFEF5350"
+        android:pathData="M54,32 L61,54 L54,50 L47,54 Z" />
+    <!-- South needle (white) -->
+    <path
+        android:fillColor="#E6FFFFFF"
+        android:pathData="M54,76 L47,54 L54,58 L61,54 Z" />
+    <!-- Center pivot -->
+    <path
+        android:fillColor="#FF132A3A"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="2"
+        android:pathData="M54,50.5 A3.5,3.5 0 1,1 53.99,50.5 Z" />
+</vector>
