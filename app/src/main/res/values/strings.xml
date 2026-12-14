@@ -1,6 +1,10 @@
 <resources>
     <string name="app_name">Motorola Tweaks</string>
+    <string name="compass_app_name">Compass</string>
     <string name="tile_network_mode_label">5G / 4G</string>
     <string name="tile_mobile_data_label">Mobile data</string>
     <string name="tile_auto_brightness_label">Auto-brightness</string>
+    <string name="tile_compass_label">Compass</string>
+    <string name="widget_compass_description">Compass heading dial with tap-to-refresh and tap-to-open</string>
+    <string name="widget_refresh_cd">Refresh compass heading</string>
 </resources>
