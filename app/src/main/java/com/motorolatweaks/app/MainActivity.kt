@@ -1,5 +1,6 @@
 package com.motorolatweaks.app
 
+import android.Manifest
 import android.app.StatusBarManager
 import android.content.ComponentName
 import android.content.Context
@@ -10,8 +11,10 @@ import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -30,6 +33,7 @@ import androidx.compose.material.icons.automirrored.rounded.AddToHomeScreen
 import androidx.compose.material.icons.rounded.BrightnessAuto
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.NetworkCell
@@ -72,8 +76,12 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.motorolatweaks.app.compass.CompassManager
+import com.motorolatweaks.app.compass.CompassSettings
+import com.motorolatweaks.app.compass.CompassSmoothing
 import com.motorolatweaks.app.shizuku.ShizukuManager
 import com.motorolatweaks.app.tiles.AutoBrightnessTileService
+import com.motorolatweaks.app.tiles.CompassTileService
 import com.motorolatweaks.app.tiles.MobileDataTileService
 import com.motorolatweaks.app.tiles.NetworkModeTileService
 import com.motorolatweaks.app.tweaks.AutoBrightnessManager
@@ -119,7 +127,15 @@ fun TweaksHomeScreen() {
     var systemCellTilePresent by remember { mutableStateOf<Boolean?>(null) }
     var autoBrightnessTileEnabled by remember { mutableStateOf(AutoBrightnessManager.isTileEnabled(context)) }
     var autoBrightnessStatus by remember { mutableStateOf(AutoBrightnessManager.getStatus(context)) }
+    var compassSettings by remember { mutableStateOf(CompassManager.getSettings(context)) }
     var isBusy by remember { mutableStateOf(false) }
+
+    val locationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        compassSettings = CompassManager.getSettings(context)
+        CompassManager.notifyTileAndWidget(context)
+    }
 
     var updateResult by remember { mutableStateOf<UpdateCheckResult?>(null) }
     var isCheckingUpdate by remember { mutableStateOf(false) }
@@ -131,7 +147,9 @@ fun TweaksHomeScreen() {
         shizukuAuthorized = ShizukuManager.hasPermission()
         mobileDataStatus = MobileDataManager.getMobileDataStatus(context)
         autoBrightnessStatus = AutoBrightnessManager.getStatus(context)
+        compassSettings = CompassManager.getSettings(context)
         AutoBrightnessTileService.requestTileUpdate(context)
+        CompassTileService.requestTileUpdate(context)
         if (shizukuRunning && shizukuAuthorized) {
             ShizukuManager.prewarm(context)
             scope.launch {
@@ -367,6 +385,77 @@ fun TweaksHomeScreen() {
                         label = context.getString(R.string.tile_auto_brightness_label),
                         iconRes = R.drawable.ic_brightness_auto
                     )
+                }
+            )
+
+            CompassCard(
+                settings = compassSettings,
+                isBusy = isBusy,
+                onOpenCompassClick = { CompassManager.openCompass(context) },
+                onAppIconEnabledChange = { enabled ->
+                    CompassManager.setAppIconEnabled(context, enabled)
+                    compassSettings = CompassManager.getSettings(context)
+                },
+                onWidgetEnabledChange = { enabled ->
+                    CompassManager.setWidgetEnabled(context, enabled)
+                    compassSettings = CompassManager.getSettings(context)
+                },
+                onPinWidgetClick = {
+                    val requested = CompassManager.requestPinWidget(context)
+                    if (!requested) {
+                        Toast.makeText(
+                            context,
+                            "Long-press your home screen and add the Compass widget.",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                },
+                onTileEnabledChange = { enabled ->
+                    scope.launch {
+                        isBusy = true
+                        CompassManager.setTileEnabled(context, enabled)
+                        compassSettings = CompassManager.getSettings(context)
+                        if (enabled) {
+                            CompassTileService.requestTileUpdate(context)
+                        }
+                        isBusy = false
+                    }
+                },
+                onAddTileClick = {
+                    requestAddQuickSettingsTile(
+                        context = context,
+                        serviceClass = CompassTileService::class.java,
+                        label = context.getString(R.string.tile_compass_label),
+                        iconRes = R.drawable.ic_compass_tile
+                    )
+                },
+                onTrueNorthChange = { enabled ->
+                    CompassManager.setTrueNorthEnabled(context, enabled)
+                    compassSettings = CompassManager.getSettings(context)
+                    if (enabled && !compassSettings.hasLocationPermission) {
+                        locationPermissionLauncher.launch(
+                            arrayOf(
+                                Manifest.permission.ACCESS_FINE_LOCATION,
+                                Manifest.permission.ACCESS_COARSE_LOCATION
+                            )
+                        )
+                    }
+                },
+                onRequestLocationClick = {
+                    locationPermissionLauncher.launch(
+                        arrayOf(
+                            Manifest.permission.ACCESS_FINE_LOCATION,
+                            Manifest.permission.ACCESS_COARSE_LOCATION
+                        )
+                    )
+                },
+                onSmoothingChange = { smoothing ->
+                    CompassManager.setSmoothing(context, smoothing)
+                    compassSettings = CompassManager.getSettings(context)
+                },
+                onHapticsChange = { enabled ->
+                    CompassManager.setHapticsEnabled(context, enabled)
+                    compassSettings = CompassManager.getSettings(context)
                 }
             )
 
@@ -864,6 +953,281 @@ private fun AutoBrightnessCard(
                         )
                         Spacer(modifier = Modifier.size(8.dp))
                         Text("Add Auto-Brightness Tile to Quick Settings")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CompassCard(
+    settings: CompassSettings,
+    isBusy: Boolean,
+    onOpenCompassClick: () -> Unit,
+    onAppIconEnabledChange: (Boolean) -> Unit,
+    onWidgetEnabledChange: (Boolean) -> Unit,
+    onPinWidgetClick: () -> Unit,
+    onTileEnabledChange: (Boolean) -> Unit,
+    onAddTileClick: () -> Unit,
+    onTrueNorthChange: (Boolean) -> Unit,
+    onRequestLocationClick: () -> Unit,
+    onSmoothingChange: (CompassSmoothing) -> Unit,
+    onHapticsChange: (Boolean) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+
+    val statusText = buildString {
+        if (!settings.hasMagnetometer) {
+            append("No magnetometer detected")
+        } else {
+            val activeParts = buildList {
+                if (settings.appIconEnabled) add("App")
+                if (settings.widgetEnabled) add("Widget")
+                if (settings.tileEnabled) add("Tile")
+            }
+            append(
+                if (activeParts.isEmpty()) "All entry points hidden"
+                else activeParts.joinToString(" • ") + " enabled"
+            )
+            settings.lastAzimuthDeg?.let {
+                append(" • ${CompassManager.formatDegreesAndCardinal(it)}")
+            }
+        }
+    }
+
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded }
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Explore,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Compass Sub-App",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = statusText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                IconButton(onClick = { expanded = !expanded }) {
+                    Icon(
+                        imageVector = if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = if (expanded) "Hide details" else "Show details"
+                    )
+                }
+                Switch(
+                    checked = settings.appIconEnabled,
+                    onCheckedChange = onAppIconEnabledChange
+                )
+            }
+
+            AnimatedVisibility(visible = expanded) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Button(
+                        onClick = onOpenCompassClick,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Explore,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.size(8.dp))
+                        Text("Open Compass")
+                    }
+
+                    HorizontalDivider()
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Launcher App Icon",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = "Show Compass as a standalone app in your app drawer",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = settings.appIconEnabled,
+                            onCheckedChange = onAppIconEnabledChange
+                        )
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Home-Screen Widget",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = "Tap-to-refresh dial widget (zero background drain)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = settings.widgetEnabled,
+                            onCheckedChange = onWidgetEnabledChange
+                        )
+                    }
+
+                    if (settings.widgetEnabled) {
+                        FilledTonalButton(
+                            onClick = onPinWidgetClick,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.AddToHomeScreen,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.size(8.dp))
+                            Text("Pin Compass Widget to Home Screen")
+                        }
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Quick Settings Tile",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = "Launch Compass and view last heading from Quick Settings",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = settings.tileEnabled,
+                            enabled = !isBusy,
+                            onCheckedChange = onTileEnabledChange
+                        )
+                    }
+
+                    if (settings.tileEnabled) {
+                        FilledTonalButton(
+                            onClick = onAddTileClick,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.AddToHomeScreen,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.size(8.dp))
+                            Text("Add Compass Tile to Quick Settings")
+                        }
+                    }
+
+                    HorizontalDivider()
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "True North (Declination)",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = "Adjusts magnetic north using your location's declination",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = settings.trueNorthEnabled,
+                            onCheckedChange = onTrueNorthChange
+                        )
+                    }
+
+                    if (settings.trueNorthEnabled && !settings.hasLocationPermission) {
+                        OutlinedButton(
+                            onClick = onRequestLocationClick,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Allow Location Permission for True North")
+                        }
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Dial Smoothing",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium
+                        )
+                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                            val options = CompassSmoothing.entries
+                            options.forEachIndexed { index, option ->
+                                SegmentedButton(
+                                    selected = settings.smoothing == option,
+                                    onClick = { onSmoothingChange(option) },
+                                    shape = SegmentedButtonDefaults.itemShape(
+                                        index = index,
+                                        count = options.size
+                                    )
+                                ) {
+                                    Text(option.label, fontWeight = FontWeight.Medium)
+                                }
+                            }
+                        }
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Cardinal Haptic Ticks",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = "Subtle vibration when crossing N / E / S / W",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = settings.hapticsEnabled,
+                            onCheckedChange = onHapticsChange
+                        )
                     }
                 }
             }
